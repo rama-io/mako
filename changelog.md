@@ -2,6 +2,9 @@
 
 ## 60
 
+- Groups and apps name independent font size picker
+- Fix logic for app load for faster performance and applying row spaces between group list
+
 ## 59
 
 - Add PWA support

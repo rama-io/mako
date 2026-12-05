@@ -46,6 +46,7 @@ class AppListManager(
     private val onAppLaunched: (() -> Unit)? = null
 ) {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+
     private data class ScoredApp(
         val app: AppsProvider.AppEntry,
         val score: Int,
@@ -1084,7 +1085,7 @@ class AppListManager(
             if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
         holder.text.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
 
-        val fontSize = prefs.getAppFontSize()
+        val fontSize = prefs.getGroupFontSize()
         holder.text.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize.toFloat())
 
         val rowSpacingPx = spToPx(context, prefs.getAppRowSpacing().toFloat())

@@ -1186,7 +1186,12 @@ class AppListManager(
         )
 
         // Dynamically scale icon size based on app font size and row spacing
-        val iconSizeSp = fontSize.toFloat() * (1f + (rowSpacing - 12f) / 64f)
+        val baseIconSp = if (fontSize <= 24) {
+            fontSize.toFloat() * 0.75f + 14f
+        } else {
+            fontSize.toFloat() + 8f
+        }
+        val iconSizeSp = baseIconSp * (1f + (rowSpacing - 12f) / 64f)
         val iconSizePx = spToPx(context, iconSizeSp)
         val spacerPx = spToPx(context, iconSizeSp * 0.25f)
 

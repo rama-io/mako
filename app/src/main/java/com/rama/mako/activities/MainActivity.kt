@@ -114,6 +114,91 @@ class MainActivity : CsActivity() {
         }
     }
 
+    @Suppress("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val isCtrl = event.isCtrlPressed
+            val isAlt = event.isAltPressed
+            val isMeta = event.isMetaPressed
+
+            if (isSearchOpen()) {
+                if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    clearAndCloseSearch()
+                    return true
+                }
+                if (isCtrl && !isAlt && !isMeta && event.keyCode == KeyEvent.KEYCODE_F) {
+                    openSearchFromPhysicalInput("")
+                    return true
+                }
+            } else {
+                if (isCtrl && !isAlt && !isMeta && event.keyCode == KeyEvent.KEYCODE_F) {
+                    openSearchFromPhysicalInput("")
+                    return true
+                }
+
+                if (!isCtrl && !isAlt && !isMeta) {
+                    val unicodeChar = event.unicodeChar
+                    if (unicodeChar != 0 && Character.isLetterOrDigit(unicodeChar)) {
+                        val textToInsert = String(Character.toChars(unicodeChar))
+                        openSearchFromPhysicalInput(textToInsert)
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun isSearchOpen(): Boolean {
+        return if (isSearchBarAlwaysVisible) {
+            searchField.hasFocus()
+        } else {
+            isSearchExpanded || searchField.hasFocus()
+        }
+    }
+
+    private fun openSearchFromPhysicalInput(initialText: String) {
+        if (!isSearchExpanded) {
+            expandSearch(showSoftInput = false)
+        } else {
+            findViewById<View>(R.id.searchbar).visibility = View.VISIBLE
+            searchField.visibility = View.VISIBLE
+        }
+
+        searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
+
+        isProgrammaticSearchUpdate = true
+        searchField.setText(initialText)
+        searchField.setSelection(initialText.length)
+        isProgrammaticSearchUpdate = false
+
+        searchField.requestFocus()
+
+        currentSearchQuery = initialText
+        appListManager.filter(initialText)
+        clearBtn.visibility = if (initialText.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun clearAndCloseSearch() {
+        if (isSearchBarAlwaysVisible) {
+            currentSearchQuery = ""
+            searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
+            isProgrammaticSearchUpdate = true
+            searchField.text.clear()
+            isProgrammaticSearchUpdate = false
+            appListManager.filter("")
+            clearBtn.visibility = View.GONE
+            searchField.clearFocus()
+
+            val imm =
+                getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.hideSoftInputFromWindow(searchField.windowToken, 0)
+        } else {
+            collapseSearch(clearQuery = true, hideKeyboard = true)
+        }
+        rootView.requestFocus()
+    }
+
     private fun updateLockButton() {
         if (appsProvider.hasPrivateSpace()) {
             lockButton.visibility = View.VISIBLE
@@ -291,9 +376,10 @@ class MainActivity : CsActivity() {
         }
     }
 
-    private fun expandSearch() {
+    private fun expandSearch(showSoftInput: Boolean = true) {
         isSearchExpanded = true
 
+        findViewById<View>(R.id.searchbar).visibility = View.VISIBLE
         searchField.visibility = View.VISIBLE
         if (!isSearchBarAlwaysVisible)
             searchField.requestFocus()
@@ -309,14 +395,19 @@ class MainActivity : CsActivity() {
             start()
         }
 
-        val imm =
-            getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-        imm.showSoftInput(searchField, 0)
+        if (showSoftInput) {
+            val imm =
+                getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.showSoftInput(searchField, 0)
+        }
     }
 
     private fun collapseSearch(clearQuery: Boolean = true, hideKeyboard: Boolean = true) {
         isSearchExpanded = false
 
+        if (!prefs.isSearchVisible()) {
+            findViewById<View>(R.id.searchbar).visibility = View.GONE
+        }
         searchField.visibility = View.GONE
         clearBtn.visibility = View.GONE
         searchField.clearFocus()

@@ -89,6 +89,12 @@ class PrefsManager private constructor(context: Context) : BohioPrefsManager(con
         fun APP_CUSTOM_LABEL(app: AppsProvider.AppEntry) =
             "${appKey(app)}:custom_label"
 
+        fun APP_CUSTOM_TAG(pkg: String, userHandle: UserHandle) =
+            "${appKey(pkg, userHandle)}:custom_tag"
+
+        fun APP_CUSTOM_TAG(app: AppsProvider.AppEntry) =
+            "${appKey(app)}:custom_tag"
+
         fun GROUP_LABEL(id: String) = "group:$id:label"
         fun GROUP_VISIBLE(id: String) = "group:$id:visible"
         fun GROUP_EXPANDED(id: String) = "group:$id:expanded"
@@ -385,6 +391,7 @@ class PrefsManager private constructor(context: Context) : BohioPrefsManager(con
             val appKey = when {
                 key.endsWith(":group_id") -> key.removeSuffix(":group_id")
                 key.endsWith(":custom_label") -> key.removeSuffix(":custom_label")
+                key.endsWith(":custom_tag") -> key.removeSuffix(":custom_tag")
                 else -> null
             }
 
@@ -640,6 +647,24 @@ class PrefsManager private constructor(context: Context) : BohioPrefsManager(con
 
     fun clearCustomName(pkg: String, userHandle: UserHandle) =
         prefs.edit().remove(FileKeys.APP_CUSTOM_LABEL(pkg, userHandle)).apply()
+
+    fun getCustomTag(app: AppsProvider.AppEntry): String? =
+        prefs.getString(FileKeys.APP_CUSTOM_TAG(app), null)
+
+    fun getCustomTag(pkg: String, userHandle: UserHandle): String? =
+        prefs.getString(FileKeys.APP_CUSTOM_TAG(pkg, userHandle), null)
+
+    fun setCustomTag(app: AppsProvider.AppEntry, tag: String) =
+        prefs.edit().putString(FileKeys.APP_CUSTOM_TAG(app), tag).apply()
+
+    fun setCustomTag(pkg: String, userHandle: UserHandle, tag: String) =
+        prefs.edit().putString(FileKeys.APP_CUSTOM_TAG(pkg, userHandle), tag).apply()
+
+    fun clearCustomTag(app: AppsProvider.AppEntry) =
+        prefs.edit().remove(FileKeys.APP_CUSTOM_TAG(app)).apply()
+
+    fun clearCustomTag(pkg: String, userHandle: UserHandle) =
+        prefs.edit().remove(FileKeys.APP_CUSTOM_TAG(pkg, userHandle)).apply()
 
     companion object {
         @Volatile

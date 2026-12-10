@@ -6,6 +6,7 @@
     style="@style/VerticalListDivided">
 
     <TextView
+        android:id="@+id/dialog_title"
         android:text="@string/h2_rename_app"
         style="@style/H2_center" />
 

@@ -176,22 +176,47 @@ class AppsProvider(private val context: Context) {
         }
     }
 
+    private fun resolveUserHandle(userHandle: UserHandle): UserHandle {
+        val profiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            launcherApps.profiles
+        } else {
+            userManager.userProfiles
+        }
+        return profiles.firstOrNull { it == userHandle || it.hashCode() == userHandle.hashCode() }
+            ?: userHandle
+    }
+
     fun launch(app: AppEntry): Boolean {
         if (app.isDisabled) return false
         return try {
             when (app) {
                 is DisabledEntry -> Unit
 
-                is ActivityEntry -> launcherApps.startMainActivity(
-                    app.activityInfo.componentName,
-                    app.userHandle,
-                    null,
-                    null
-                )
+                is ActivityEntry -> {
+                    val targetUser = resolveUserHandle(app.userHandle)
+                    val activities = launcherApps.getActivityList(app.packageName, targetUser)
+                    val targetActivity = activities
+                        .firstOrNull { it.componentName == app.activityInfo.componentName }
+                        ?: activities.firstOrNull()
+                        ?: app.activityInfo
+                    launcherApps.startMainActivity(
+                        targetActivity.componentName,
+                        targetUser,
+                        null,
+                        null
+                    )
+                }
 
                 is ShortcutEntry -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-                    launcherApps.startShortcut(app.shortcutInfo, null, null)
+                    val targetUser = resolveUserHandle(app.userHandle)
+                    launcherApps.startShortcut(
+                        app.packageName,
+                        app.shortcutId,
+                        null,
+                        null,
+                        targetUser
+                    )
                 }
             }
             true
@@ -202,9 +227,10 @@ class AppsProvider(private val context: Context) {
 
     fun openAppDetails(app: ActivityEntry): Boolean {
         return try {
+            val targetUser = resolveUserHandle(app.userHandle)
             launcherApps.startAppDetailsActivity(
                 app.activityInfo.componentName,
-                app.userHandle,
+                targetUser,
                 null,
                 null
             )

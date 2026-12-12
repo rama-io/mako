@@ -90,6 +90,7 @@ class AppListManager(
     private var multiSelectBar: LinearLayout? = null
     private var selectedCountText: TextView? = null
     private var renameButton: FrameLayout? = null
+    private var renameTagButton: FrameLayout? = null
     private var appSettingsButton: FrameLayout? = null
     private var appSettingsIcon: ImageView? = null
 
@@ -279,8 +280,9 @@ class AppListManager(
             if (!isExpanded) return@forEach
 
             apps.sortedWith(
-                compareBy<AppsProvider.AppEntry> { it.statusLevel }
-                    .thenBy { getSearchableName(it) }
+                compareBy<AppsProvider.AppEntry> { it.isDisabled }
+                    .thenBy { normalizeForSearch(prefs.getCustomName(it) ?: it.displayLabel) }
+                    .thenBy { it.userHandle.hashCode() }
             ).forEach { items.add(ListItem.App(it)) }
         }
 
@@ -440,8 +442,9 @@ class AppListManager(
 
     private fun getBaseDisplayName(app: AppsProvider.AppEntry): String {
         val baseName = prefs.getCustomName(app) ?: app.displayLabel
-        return if (prefs.hasProfileIndicator() && app.isWorkProfile) {
-            "[${app.profileInitial}] $baseName"
+        val tag = prefs.getCustomTag(app)?.takeIf { it.isNotBlank() } ?: app.profileInitial
+        return if (prefs.hasProfileIndicator() && !tag.isNullOrBlank()) {
+            "[$tag] $baseName"
         } else {
             baseName
         }
@@ -728,6 +731,53 @@ class AppListManager(
         dialog.show()
     }
 
+    private fun showRenameTagDialog(app: AppsProvider.AppEntry) {
+        val currentTag = prefs.getCustomTag(app) ?: app.profileInitial.orEmpty()
+
+        val view = LayoutInflater.from(context).inflate(R.layout.dialog_rename_app, null)
+        ThemeManager.applyTheme(context, view)
+        view.findViewById<TextView>(R.id.dialog_title).setText(R.string.h2_rename_tag)
+        val input = view.findViewById<EditText>(R.id.edit_text)
+        val yesButton = view.findViewById<FrameLayout>(R.id.yes_button)
+        val resetButton = view.findViewById<Button>(R.id.reset_button)
+        val noButton = view.findViewById<Button>(R.id.no_button)
+
+        input.setText(currentTag)
+        input.setSelection(input.text.length)
+
+        val dialog = AlertDialog.Builder(context).setView(view).create()
+
+        yesButton.setOnClickListener {
+            val tag = input.text.toString().trim()
+            if (tag.isNotEmpty()) {
+                prefs.setCustomTag(app, tag)
+            } else {
+                prefs.clearCustomTag(app)
+            }
+            refresh()
+            Toast.makeText(
+                context,
+                context.getString(R.string.toast_tag_changed),
+                Toast.LENGTH_SHORT
+            ).show()
+            dialog.dismiss()
+        }
+
+        resetButton.setOnClickListener {
+            prefs.clearCustomTag(app)
+            refresh()
+            Toast.makeText(
+                context,
+                context.getString(R.string.toast_tag_changed),
+                Toast.LENGTH_SHORT
+            ).show()
+            dialog.dismiss()
+        }
+
+        noButton.setOnClickListener { dialog.dismiss() }
+        dialog.show()
+    }
+
     private fun showGroupsDialog(app: AppsProvider.AppEntry) {
 
         val view = View.inflate(context, R.layout.dialog_groups_pick, null)
@@ -796,6 +846,7 @@ class AppListManager(
         multiSelectBar = root.findViewById(R.id.menu_bar)
         selectedCountText = root.findViewById(R.id.selected_count)
         renameButton = root.findViewById(R.id.rename_btn)
+        renameTagButton = root.findViewById(R.id.rename_tag_btn)
         appSettingsButton = root.findViewById(R.id.app_settings)
         appSettingsIcon = root.findViewById(R.id.app_settings_icon)
 
@@ -809,6 +860,13 @@ class AppListManager(
             getSingleSelectedApp()?.let { app ->
                 exitMultiSelectMode()
                 showRenameDialog(app)
+            }
+        }
+
+        renameTagButton?.setOnClickListener {
+            getSingleSelectedApp()?.let { app ->
+                exitMultiSelectMode()
+                showRenameTagDialog(app)
             }
         }
 
@@ -865,6 +923,7 @@ class AppListManager(
         val selectedApp = getSingleSelectedApp()
         val isSingle = selectedApp != null
         renameButton?.visibility = if (isSingle) View.VISIBLE else View.GONE
+        renameTagButton?.visibility = if (isSingle) View.VISIBLE else View.GONE
         appSettingsButton?.visibility = if (isSingle) View.VISIBLE else View.GONE
         val isPinnedShortcut = selectedApp is AppsProvider.ShortcutEntry && selectedApp.isPinned
         appSettingsIcon?.setImageResource(

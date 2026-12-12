@@ -65,6 +65,7 @@
     <string name="ctxmenu_move_to_group">Change group…</string>
     <string name="ctxmenu_open_settings">App settings…</string>
     <string name="ctxmenu_rename_app">Rename app…</string>
+    <string name="ctxmenu_rename_tag">Rename app tag…</string>
     <string name="device_admin_label">Mako screen lock</string>
     <string name="dialog_save_pin_title">Save this PIN?</string>
     <string name="dialog_save_pin_warning">Make sure you remember it. If you forget your PIN, you may need to clear Mako\'s app data to regain access to settings.</string>
@@ -80,6 +81,7 @@
     <string name="h2_delete_group">Are you sure you want to delete this group?</string>
     <string name="h2_remove_shortcut">Remove shortcut?</string>
     <string name="h2_rename_app">Rename app</string>
+    <string name="h2_rename_tag">Rename app tag</string>
     <string name="h2_select_group">Select Group</string>
     <string name="h3_apps">Applications</string>
     <string name="h3_background">Background</string>
@@ -93,7 +95,7 @@
     <string name="h3_temperature">Temperature</string>
     <string name="hint_search_apps">Search apps…</string>
     <string name="label_app_font_size">Font size</string>
-    <string name="label_group_font_size" tools:ignore="MissingTranslation">Group header font size</string>
+    <string name="label_group_font_size">Group header font size</string>
     <string name="label_app_row_spacing">Rows spacing</string>
     <string name="label_screen_opacity_strength">Screen opacity strength</string>
     <string name="multi_select_cancel">Cancel</string>
@@ -127,6 +129,7 @@
     <string name="toast_import_done">Import successful</string>
     <string name="toast_import_failed">Import failed</string>
     <string name="toast_label_changed">App label updated</string>
+    <string name="toast_tag_changed">App tag updated</string>
     <string name="toast_monochrome_fallback">Monochrome icons require Android 13+, using fallback where unavailable</string>
     <string name="toast_no_clock_app_found">No clock app found</string>
     <string name="toast_no_date_app_found">No date app found</string>

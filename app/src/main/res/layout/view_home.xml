@@ -94,6 +94,18 @@
         </FrameLayout>
 
         <FrameLayout
+            android:id="@+id/rename_tag_btn"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="12sp">
+
+            <ImageView
+                android:src="@drawable/px_user"
+                android:contentDescription="@string/ctxmenu_rename_tag"
+                style="@style/Icon24" />
+        </FrameLayout>
+
+        <FrameLayout
             android:id="@+id/move_to_group_button"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

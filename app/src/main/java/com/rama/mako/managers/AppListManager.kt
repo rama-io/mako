@@ -118,6 +118,9 @@ class AppListManager(
         }
         recyclerView.layoutDirection =
             if (prefs.isRtlRowEnabled()) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        if (!prefs.hasIconsVisible()) {
+            iconManager.clearCache()
+        }
         if (reloadApps) {
             updateAppsCache()
         }
@@ -126,6 +129,10 @@ class AppListManager(
         } else {
             buildItems()
         }
+    }
+
+    fun onTrimMemory(level: Int) {
+        iconManager.trimCache(level)
     }
 
     fun refreshAppsAsync(onComplete: (() -> Unit)? = null) {
@@ -205,6 +212,7 @@ class AppListManager(
     fun destroy() {
         unregisterLauncherAppsCallback()
         scope.cancel()
+        iconManager.clearCache()
     }
 
     fun collapseAllGroups(): Boolean {

@@ -371,6 +371,13 @@ class MainActivity : CsActivity() {
         clearPendingResumeRefresh()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::appListManager.isInitialized) {
+            appListManager.onTrimMemory(level)
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         unregisterWallpaperReceiverIfNeeded()

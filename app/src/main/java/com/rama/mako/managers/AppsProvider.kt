@@ -92,7 +92,7 @@ class AppsProvider(private val context: Context) {
 
     private val launcherApps =
         context.getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
-    private val iconCache = mutableMapOf<String, Drawable>()
+    private val packageManager = context.packageManager
     private val appSizeCache = mutableMapOf<String, Long>()
     private val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
 
@@ -215,26 +215,24 @@ class AppsProvider(private val context: Context) {
     }
 
     fun getIcon(app: AppEntry): Drawable {
-        return iconCache.getOrPut(appCacheKey(app)) {
-            when (app) {
-                is ActivityEntry ->
-                    app.activityInfo.getIcon(context.resources.displayMetrics.densityDpi)
+        return when (app) {
+            is ActivityEntry ->
+                app.activityInfo.getIcon(context.resources.displayMetrics.densityDpi)
 
-                is DisabledEntry -> runCatching {
-                    context.packageManager.getActivityIcon(app.componentName)
-                }.recoverCatching {
-                    app.applicationInfo.loadIcon(context.packageManager)
-                }.getOrDefault(context.packageManager.defaultActivityIcon)
+            is DisabledEntry -> runCatching {
+                packageManager.getActivityIcon(app.componentName)
+            }.recoverCatching {
+                app.applicationInfo.loadIcon(packageManager)
+            }.getOrDefault(packageManager.defaultActivityIcon)
 
-                is ShortcutEntry -> {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-                        context.packageManager.defaultActivityIcon
-                    } else {
-                        launcherApps.getShortcutIconDrawable(
-                            app.shortcutInfo,
-                            context.resources.displayMetrics.densityDpi
-                        ) ?: context.packageManager.defaultActivityIcon
-                    }
+            is ShortcutEntry -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    packageManager.defaultActivityIcon
+                } else {
+                    launcherApps.getShortcutIconDrawable(
+                        app.shortcutInfo,
+                        context.resources.displayMetrics.densityDpi
+                    ) ?: packageManager.defaultActivityIcon
                 }
             }
         }
@@ -260,7 +258,6 @@ class AppsProvider(private val context: Context) {
                 remainingIds,
                 shortcut.userHandle
             )
-            iconCache.remove(appCacheKey(shortcut))
             true
         } catch (e: Exception) {
             false

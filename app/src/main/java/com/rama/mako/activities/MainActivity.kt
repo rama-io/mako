@@ -56,6 +56,9 @@ class MainActivity : CsActivity() {
     private lateinit var searchField: EditText
     private lateinit var searchIcon: FrameLayout
     private lateinit var clearBtn: FrameLayout
+    private lateinit var searchBar: View
+    private lateinit var dateRow: View
+    private lateinit var batteryRow: View
     private var isSearchBarAlwaysVisible = false
 
     private var isSearchExpanded = false
@@ -68,9 +71,13 @@ class MainActivity : CsActivity() {
     private var lastAppliedBackgroundMode: String? = null
     private var lastAppliedWallpaperSignature: Int? = null
     private var lastAppliedTheme: String? = null
+    private var lastAppliedBgColor: Int = 0
+    private var lastAppliedOpacityStrength: Int = -1
     private lateinit var lockButton: FrameLayout
     private lateinit var lockButtonIcon: ImageView
     private var lastAppliedLanguage: String? = null
+
+    override fun shouldApplySolidWindowBackground(): Boolean = false
 
     companion object {
         private const val WALLPAPER_CHANGED_ACTION = "android.intent.action.WALLPAPER_CHANGED"
@@ -151,6 +158,9 @@ class MainActivity : CsActivity() {
         timeText = homeHeader.findViewById(R.id.time)
         dateText = homeHeader.findViewById(R.id.date)
         batteryText = homeHeader.findViewById(R.id.battery)
+        dateRow = homeHeader.findViewById(R.id.date_row)
+        batteryRow = homeHeader.findViewById(R.id.battery_row)
+        searchBar = findViewById(R.id.searchbar)
 
         clockManager = ClockManager(timeText, dateText, this)
         clockManager.start()
@@ -349,7 +359,7 @@ class MainActivity : CsActivity() {
             return
         }
 
-        applyHomeBackground(force = true)
+        applyHomeBackground(force = false)
         syncSettings()
 
         val groupsWereCollapsed = prefs.shouldCollapseGroupsOnHomeFocus() &&
@@ -390,20 +400,36 @@ class MainActivity : CsActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    private fun setVisibilityIfChanged(view: View, visibility: Int) {
+        if (view.visibility != visibility) {
+            view.visibility = visibility
+        }
+    }
+
     private fun syncSettings() {
         val searchVisible = prefs.isSearchVisible()
 
         isSearchBarAlwaysVisible = prefs.isSearchBarAlwaysVisible()
-        timeText.visibility =
+        setVisibilityIfChanged(
+            timeText,
             if (prefs.getClockFormat() != PrefsManager.ClockFormat.NONE) View.VISIBLE else View.GONE
-        homeHeader.findViewById<View>(R.id.date_row).visibility =
+        )
+        setVisibilityIfChanged(
+            dateRow,
             if (prefs.isDateVisible()) View.VISIBLE else View.GONE
-        homeHeader.findViewById<View>(R.id.battery_row).visibility =
+        )
+        setVisibilityIfChanged(
+            batteryRow,
             if (prefs.isBatteryVisible()) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.searchbar).visibility =
+        )
+        setVisibilityIfChanged(
+            searchBar,
             if (searchVisible) View.VISIBLE else View.GONE
-        searchIcon.visibility =
+        )
+        setVisibilityIfChanged(
+            searchIcon,
             if (searchVisible && !isSearchBarAlwaysVisible) View.VISIBLE else View.GONE
+        )
     }
 
     private fun resolveConfiguredApp(storedValue: String): AppsProvider.AppEntry? {
@@ -458,13 +484,29 @@ class MainActivity : CsActivity() {
     // All other activities get bg_1 via CsActivity.applyWindowBackground().
     private fun applyHomeBackground(force: Boolean = false) {
         val mode = prefs.getHomeBackgroundMode()
-        val wallpaperSignature = homeBackgroundManager.getWallpaperSignature()
+        val wallpaperSignature = if (mode == PrefsManager.BackgroundMode.WALLPAPER) {
+            homeBackgroundManager.getWallpaperSignature()
+        } else {
+            null
+        }
         val theme = prefs.getTheme()
+        val bgColor = if (mode != PrefsManager.BackgroundMode.WALLPAPER) {
+            ThemeManager.paletteFor(theme, this).bg_1
+        } else {
+            0
+        }
+        val opacityStrength = if (mode == PrefsManager.BackgroundMode.WALLPAPER) {
+            prefs.getHomeBackgroundScreenOpacityStrength()
+        } else {
+            -1
+        }
 
         if (!force &&
             mode == lastAppliedBackgroundMode &&
             wallpaperSignature == lastAppliedWallpaperSignature &&
-            theme == lastAppliedTheme
+            theme == lastAppliedTheme &&
+            bgColor == lastAppliedBgColor &&
+            opacityStrength == lastAppliedOpacityStrength
         ) return
 
         if (mode == PrefsManager.BackgroundMode.WALLPAPER) {
@@ -483,6 +525,8 @@ class MainActivity : CsActivity() {
         lastAppliedBackgroundMode = mode
         lastAppliedWallpaperSignature = wallpaperSignature
         lastAppliedTheme = theme
+        lastAppliedBgColor = bgColor
+        lastAppliedOpacityStrength = opacityStrength
     }
 
     private fun schedulePostResumeRefresh(skipAppListRefresh: Boolean = false) {

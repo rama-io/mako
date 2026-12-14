@@ -16,9 +16,13 @@ abstract class CsActivity : BohioActivity() {
         super.attachBaseContext(newBase)
     }
 
+    protected open fun shouldApplySolidWindowBackground(): Boolean = true
+
     override fun onResume() {
         super.onResume()
-        applyWindowBackground()
+        if (shouldApplySolidWindowBackground()) {
+            applyWindowBackground()
+        }
     }
 
     fun applyWindowBackground() {

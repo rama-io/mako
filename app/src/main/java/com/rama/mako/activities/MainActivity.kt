@@ -340,6 +340,7 @@ class MainActivity : CsActivity() {
 
     override fun onResume() {
         super.onResume()
+        appListManager.onResume()
         registerWallpaperReceiverIfNeeded()
         registerPrivacySpaceReceiverIfNeeded()
 
@@ -366,6 +367,7 @@ class MainActivity : CsActivity() {
 
     override fun onPause() {
         super.onPause()
+        appListManager.onPause()
         unregisterWallpaperReceiverIfNeeded()
         unregisterPrivacySpaceReceiverIfNeeded()
         clearPendingResumeRefresh()
@@ -408,6 +410,7 @@ class MainActivity : CsActivity() {
 
     private fun resolveConfiguredApp(storedValue: String): AppsProvider.AppEntry? {
         if (storedValue.isEmpty()) return null
+        appListManager.findAppByStoredKey(storedValue)?.let { return it }
         val allApps = appsProvider.getAll()
         return allApps.firstOrNull { PrefsManager.FileKeys.appKey(it) == storedValue }
             ?: allApps.filterIsInstance<AppsProvider.ActivityEntry>()
@@ -490,10 +493,7 @@ class MainActivity : CsActivity() {
 
         resumeRefreshRunnable = Runnable {
             if (isFinishing || isDestroyed) return@Runnable
-            if (!skipAppListRefresh) {
-                appListManager.refresh(reloadApps = false)
-                appListManager.refreshAppsAsync()
-            }
+            appListManager.onHomeResumed(skipRunningCheck = skipAppListRefresh)
             batteryManager.forceUpdate()
         }
 

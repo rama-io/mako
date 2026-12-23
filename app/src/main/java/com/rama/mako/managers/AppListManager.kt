@@ -13,7 +13,6 @@ import android.view.View
 import android.view.View.generateViewId
 import android.view.ViewGroup
 import android.widget.*
-import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -25,12 +24,17 @@ import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import android.content.SharedPreferences
 import android.content.pm.LauncherApps
 import android.content.pm.ShortcutInfo
+import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.os.UserHandle
+import com.rama.bohio.managers.FontManager
 import com.rama.bohio.managers.ThemeManager
+import com.rama.bohio.objects.PrefKeys
+import com.rama.bohio.objects.Themes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,9 +75,68 @@ class AppListManager(
     private val packageNameCache = mutableMapOf<String, String>()
     private var refreshJob: Job? = null
     private var activeSearchQuery: String = ""
-    private val combiningMarkRegex = Regex("\\p{M}+")
-    private val tokenSeparatorRegex = Regex("[^a-z0-9]+")
-    private val specialCharRegex = Regex("[^a-z0-9]+")
+    @Volatile
+    private var isResumed = false
+    @Volatile
+    private var pendingAppsReload = false
+    @Volatile
+    private var pendingUiRefresh = false
+    private var skipNextResumeRunningCheck = false
+    private var cachedGroupIds: List<String>? = null
+    private var cachedPalette: Themes.Palette? = null
+    private var cachedTypeface: Typeface? = null
+    @Volatile
+    private var themeCacheDirty = true
+    private var iconConfigVersion = 0
+    private var isPrefListenerRegistered = false
+
+    private val preferenceChangeListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (isResumed) return@OnSharedPreferenceChangeListener
+
+            if (key == null) {
+                pendingUiRefresh = true
+                pendingAppsReload = true
+                cachedGroupIds = null
+                themeCacheDirty = true
+                searchableNameCache.clear()
+                iconConfigVersion++
+                return@OnSharedPreferenceChangeListener
+            }
+
+            when (key) {
+                PrefsManager.FileKeys.APPS_SHOW_SHORTCUTS -> {
+                    pendingAppsReload = true
+                    pendingUiRefresh = true
+                }
+
+                PrefsManager.FileKeys.APPS_ICON_SOURCE,
+                PrefsManager.FileKeys.APPS_ICON_PACK_PACKAGE -> {
+                    iconConfigVersion++
+                    pendingUiRefresh = true
+                }
+
+                else -> {
+                    if (isNonListPrefKey(key)) return@OnSharedPreferenceChangeListener
+                    pendingUiRefresh = true
+                    if (key.startsWith("group") || key.endsWith(":group_id")) {
+                        cachedGroupIds = null
+                    }
+                    if (key.startsWith("app:theme") || key.startsWith("font:")) {
+                        themeCacheDirty = true
+                        if (key == PrefKeys.APP_THEME_ICON) {
+                            iconConfigVersion++
+                        }
+                    }
+                    if (key.endsWith(":custom_label") ||
+                        key.endsWith(":custom_tag") ||
+                        key == PrefsManager.FileKeys.APPS_PROFILE_INDICATOR
+                    ) {
+                        searchableNameCache.clear()
+                    }
+                }
+            }
+        }
 
     private companion object {
         private const val PACKAGE_SCORE_PENALTY = 2000
@@ -83,6 +146,8 @@ class AppListManager(
         private const val VIEW_TYPE_GROUP_HEADER = 1
         private const val VIEW_TYPE_APP = 2
         private const val VIEW_TYPE_EMPTY = 3
+        private val COMBINING_MARK_REGEX = Regex("\\p{M}+")
+        private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
     }
 
     private var isMultiSelectMode = false
@@ -94,11 +159,68 @@ class AppListManager(
     private var appSettingsIcon: ImageView? = null
 
     fun setup() {
+        refreshThemeCacheIfNeeded()
         configureRecyclerView()
         updateAppsCache()
         buildItems()
         setupMultiSelectBar()
         registerLauncherAppsCallback()
+        registerPreferenceListener()
+        skipNextResumeRunningCheck = true
+    }
+
+    fun onResume() {
+        isResumed = true
+    }
+
+    fun onPause() {
+        isResumed = false
+        refreshJob?.cancel()
+        refreshJob = null
+    }
+
+    fun onHomeResumed(skipRunningCheck: Boolean = false) {
+        val skipFirstCheck = skipNextResumeRunningCheck
+        skipNextResumeRunningCheck = false
+
+        if (pendingAppsReload) {
+            refreshAppsAsync()
+            return
+        }
+
+        if (pendingUiRefresh) {
+            refresh(reloadApps = false)
+            return
+        }
+
+        if (skipRunningCheck || skipFirstCheck || !prefs.hasRunningIndicator()) {
+            return
+        }
+
+        val currentApps = allAppsCache
+        if (currentApps.isEmpty()) return
+
+        refreshJob?.cancel()
+        refreshJob = scope.launch {
+            val (needsFullReload, updatedApps) = withContext(Dispatchers.IO) {
+                appsProvider.refreshRunningStatesIfNeeded(currentApps)
+            }
+            if (!isResumed) return@launch
+            if (needsFullReload) {
+                val newApps = withContext(Dispatchers.IO) {
+                    fetchApps()
+                }
+                if (!isResumed) {
+                    pendingAppsReload = true
+                    return@launch
+                }
+                applyAppsCache(newApps)
+                refresh(reloadApps = false)
+            } else if (updatedApps != null) {
+                applyAppsCache(updatedApps)
+                refresh(reloadApps = false)
+            }
+        }
     }
 
     fun handleBackPress(): Boolean {
@@ -112,12 +234,22 @@ class AppListManager(
     fun isInMultiSelectMode(): Boolean = isMultiSelectMode
 
     fun refresh(reloadApps: Boolean = true) {
+        pendingUiRefresh = false
+        cachedGroupIds = null
+        refreshThemeCacheIfNeeded()
+
         val columnCount = computeColumnCount()
         if (layoutManager.spanCount != columnCount) {
             layoutManager.spanCount = columnCount
         }
-        recyclerView.layoutDirection =
+        val targetDirection =
             if (prefs.isRtlRowEnabled()) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        if (recyclerView.layoutDirection != targetDirection) {
+            recyclerView.layoutDirection = targetDirection
+        }
+        if (!prefs.hasIconsVisible()) {
+            iconConfigVersion++
+        }
         if (reloadApps) {
             updateAppsCache()
         }
@@ -128,11 +260,23 @@ class AppListManager(
         }
     }
 
+    fun findAppByStoredKey(storedValue: String): AppsProvider.AppEntry? {
+        if (storedValue.isEmpty()) return null
+        return allAppsCache.firstOrNull { PrefsManager.FileKeys.appKey(it) == storedValue }
+            ?: allAppsCache.firstOrNull {
+                it is AppsProvider.ActivityEntry && it.packageName == storedValue
+            }
+    }
+
     fun refreshAppsAsync(onComplete: (() -> Unit)? = null) {
         refreshJob?.cancel()
         refreshJob = scope.launch {
             val newApps = withContext(Dispatchers.IO) {
                 fetchApps()
+            }
+            if (!isResumed && isCallbackRegistered) {
+                pendingAppsReload = true
+                return@launch
             }
             applyAppsCache(newApps)
             refresh(reloadApps = false)
@@ -140,19 +284,28 @@ class AppListManager(
         }
     }
 
+    private fun scheduleAppsReload() {
+        if (isResumed) {
+            refreshAppsAsync()
+        } else {
+            pendingAppsReload = true
+        }
+    }
+
     private var isCallbackRegistered = false
 
     private val launcherAppsCallback = object : LauncherApps.Callback() {
         override fun onPackageAdded(packageName: String, user: UserHandle) {
-            refreshAppsAsync()
+            scheduleAppsReload()
         }
 
         override fun onPackageRemoved(packageName: String, user: UserHandle) {
-            refreshAppsAsync()
+            scheduleAppsReload()
         }
 
         override fun onPackageChanged(packageName: String, user: UserHandle) {
-            refreshAppsAsync()
+            iconConfigVersion++
+            scheduleAppsReload()
         }
 
         override fun onPackagesAvailable(
@@ -160,7 +313,7 @@ class AppListManager(
             user: UserHandle,
             replacing: Boolean
         ) {
-            refreshAppsAsync()
+            scheduleAppsReload()
         }
 
         override fun onPackagesUnavailable(
@@ -168,7 +321,7 @@ class AppListManager(
             user: UserHandle,
             replacing: Boolean
         ) {
-            refreshAppsAsync()
+            scheduleAppsReload()
         }
 
         override fun onShortcutsChanged(
@@ -177,7 +330,7 @@ class AppListManager(
             user: UserHandle
         ) {
             if (prefs.hasAppShortcuts()) {
-                refreshAppsAsync()
+                scheduleAppsReload()
             }
         }
     }
@@ -202,9 +355,36 @@ class AppListManager(
         }
     }
 
+    private fun registerPreferenceListener() {
+        if (isPrefListenerRegistered) return
+        prefs.prefs.registerOnSharedPreferenceChangeListener(preferenceChangeListener)
+        isPrefListenerRegistered = true
+    }
+
+    private fun unregisterPreferenceListener() {
+        if (!isPrefListenerRegistered) return
+        prefs.prefs.unregisterOnSharedPreferenceChangeListener(preferenceChangeListener)
+        isPrefListenerRegistered = false
+    }
+
     fun destroy() {
+        isResumed = false
+        refreshJob?.cancel()
+        refreshJob = null
         unregisterLauncherAppsCallback()
+        unregisterPreferenceListener()
         scope.cancel()
+        appsProvider.clearSizeCache()
+        allAppsCache = emptyList()
+        cachedGroupIds = null
+        cachedPalette = null
+        cachedTypeface = null
+        searchableNameCache.clear()
+        packageNameCache.clear()
+        selectedApps.clear()
+        items.clear()
+        adapter.updateItems(emptyList())
+        recyclerView.adapter = null
     }
 
     fun collapseAllGroups(): Boolean {
@@ -220,7 +400,38 @@ class AppListManager(
         return true
     }
 
+    private fun isNonListPrefKey(key: String): Boolean {
+        return key.startsWith("clock:") ||
+            key.startsWith("date:") ||
+            key.startsWith("battery:") ||
+            key.startsWith("temperature:") ||
+            key.startsWith("home:") ||
+            key.startsWith("security:") ||
+            key.startsWith("settings:") ||
+            key.startsWith("system:") ||
+            key == PrefsManager.FileKeys.APPS_SEARCH ||
+            key == PrefsManager.FileKeys.APPS_SEARCH_ALWAYS_VISIBLE ||
+            key == PrefKeys.APP_LANGUAGE ||
+            key == PrefKeys.APP_UI_SCALE
+    }
+
+    private fun refreshThemeCacheIfNeeded() {
+        if (!themeCacheDirty && cachedPalette != null) return
+        cachedPalette = ThemeManager.paletteFor(prefs.getTheme(), context)
+        cachedTypeface = FontManager.getTypeface(context, prefs.getFontStyle())
+        themeCacheDirty = false
+    }
+
+    private fun getThemePalette(): Themes.Palette {
+        refreshThemeCacheIfNeeded()
+        return cachedPalette!!
+    }
+
+    private fun getThemeTypeface(): Typeface =
+        cachedTypeface ?: Typeface.DEFAULT
+
     private fun getAllGroupIds(): List<String> {
+        cachedGroupIds?.let { return it }
         val knownGroupIds = groupsManager.getGroupIds()
         val appGroupIds = allAppsCache
             .map(prefs::getAppGroupId)
@@ -229,6 +440,7 @@ class AppListManager(
         return (knownGroupIds + unknownGroupIds)
             .distinct()
             .sortedWith(compareByDescending { prefs.isGroupKeepExpanded(it) })
+            .also { cachedGroupIds = it }
     }
 
     private fun fetchApps(): List<AppsProvider.AppEntry> {
@@ -237,6 +449,8 @@ class AppListManager(
 
     private fun applyAppsCache(newApps: List<AppsProvider.AppEntry>) {
         allAppsCache = newApps
+        pendingAppsReload = false
+        cachedGroupIds = null
         searchableNameCache.clear()
         packageNameCache.clear()
     }
@@ -320,12 +534,12 @@ class AppListManager(
             .replace('¿', ' ')
 
         return Normalizer.normalize(foldedSpanish, Normalizer.Form.NFD)
-            .replace(combiningMarkRegex, "")
+            .replace(COMBINING_MARK_REGEX, "")
             .trim()
     }
 
     private fun stripSpecialChars(value: String): String {
-        return value.replace(specialCharRegex, "")
+        return value.replace(NON_ALNUM_REGEX, "")
     }
 
     private fun maxFuzzyDistance(queryLength: Int): Int {
@@ -402,10 +616,9 @@ class AppListManager(
 
         tryCandidate(name)
 
-        name.split(tokenSeparatorRegex)
-            .filter { it.isNotEmpty() }
+        name.split(NON_ALNUM_REGEX)
             .forEach { token ->
-                tryCandidate(token)
+                if (token.isNotEmpty()) tryCandidate(token)
             }
 
         return best
@@ -625,12 +838,20 @@ class AppListManager(
         }
     }
 
-    private fun renderAppInfo(view: View, app: AppsProvider.AppEntry) {
-        val apiRow = view.findViewById<LinearLayout>(R.id.api)
-        val minApiText = view.findViewById<TextView>(R.id.min_api)
-        val apiSeparator = view.findViewById<TextView>(R.id.api_separator)
-        val targetApiText = view.findViewById<TextView>(R.id.target_api)
-        val appSizeText = view.findViewById<TextView>(R.id.app_size)
+    private fun renderAppInfo(
+        holder: AppViewHolder,
+        app: AppsProvider.AppEntry,
+        palette: Themes.Palette,
+        typeface: Typeface
+    ) {
+        val showApi = prefs.hasApiIndicatorsVisible()
+        val showSize = prefs.hasAppSizeVisible()
+
+        if (!showApi && !showSize) {
+            if (holder.apiRow.visibility != View.GONE) holder.apiRow.visibility = View.GONE
+            if (holder.appSizeText.visibility != View.GONE) holder.appSizeText.visibility = View.GONE
+            return
+        }
 
         val minSdk: Int
         val targetSdk: Int
@@ -646,44 +867,64 @@ class AppListManager(
             }
 
             is AppsProvider.ShortcutEntry -> {
-                apiRow.visibility = View.GONE
-                appSizeText.visibility = View.GONE
+                if (holder.apiRow.visibility != View.GONE) holder.apiRow.visibility = View.GONE
+                if (holder.appSizeText.visibility != View.GONE) holder.appSizeText.visibility = View.GONE
                 return
             }
         }
 
-        ThemeManager.applyTheme(context, apiRow)
-        ThemeManager.applyTheme(context, appSizeText)
+        val normalColor = palette.disabled
+        val dangerColor = palette.danger
 
-        val normalColor = ContextCompat.getColor(context, BohioR.color.disabled)
-        val dangerColor by lazy { ThemeManager.paletteFor(prefs.getTheme(), context).danger }
+        if (showApi) {
+            if (holder.apiRow.visibility != View.VISIBLE) holder.apiRow.visibility = View.VISIBLE
 
-        if (prefs.hasApiIndicatorsVisible()) {
-            apiRow.visibility = View.VISIBLE
-
-            minApiText.text = minSdk.toString()
-            targetApiText.text = targetSdk.toString()
+            val minText = minSdk.toString()
+            if (holder.minApiText.text.toString() != minText) holder.minApiText.text = minText
+            val targetText = targetSdk.toString()
+            if (holder.targetApiText.text.toString() != targetText) {
+                holder.targetApiText.text = targetText
+            }
 
             val isOutdatedTarget = targetSdk < Build.VERSION.SDK_INT
             val apiColor = if (isOutdatedTarget) dangerColor else normalColor
 
-            minApiText.setTextColor(apiColor)
-            apiSeparator.setTextColor(apiColor)
-            targetApiText.setTextColor(apiColor)
-        } else {
-            apiRow.visibility = View.GONE
+            if (holder.lastApiColor != apiColor) {
+                holder.minApiText.setTextColor(apiColor)
+                holder.apiSeparator.setTextColor(apiColor)
+                holder.targetApiText.setTextColor(apiColor)
+                holder.lastApiColor = apiColor
+            }
+            if (holder.lastInfoTypeface !== typeface) {
+                holder.minApiText.typeface = typeface
+                holder.apiSeparator.typeface = typeface
+                holder.targetApiText.typeface = typeface
+                holder.lastInfoTypeface = typeface
+            }
+        } else if (holder.apiRow.visibility != View.GONE) {
+            holder.apiRow.visibility = View.GONE
         }
 
-        if (prefs.hasAppSizeVisible()) {
-            appSizeText.visibility = View.VISIBLE
+        if (showSize) {
+            if (holder.appSizeText.visibility != View.VISIBLE) {
+                holder.appSizeText.visibility = View.VISIBLE
+            }
 
             val sizeBytes = appsProvider.getAppSizeBytes(app)
-            appSizeText.text = Formatter.formatShortFileSize(context, sizeBytes)
-            appSizeText.setTextColor(
-                if (sizeBytes > APP_SIZE_WARNING_BYTES) dangerColor else normalColor
-            )
-        } else {
-            appSizeText.visibility = View.GONE
+            val sizeText = Formatter.formatShortFileSize(context, sizeBytes)
+            if (holder.appSizeText.text.toString() != sizeText) {
+                holder.appSizeText.text = sizeText
+            }
+            val sizeColor = if (sizeBytes > APP_SIZE_WARNING_BYTES) dangerColor else normalColor
+            if (holder.lastSizeColor != sizeColor) {
+                holder.appSizeText.setTextColor(sizeColor)
+                holder.lastSizeColor = sizeColor
+            }
+            if (holder.appSizeText.typeface !== typeface) {
+                holder.appSizeText.typeface = typeface
+            }
+        } else if (holder.appSizeText.visibility != View.GONE) {
+            holder.appSizeText.visibility = View.GONE
         }
     }
 
@@ -949,7 +1190,7 @@ class AppListManager(
 
     private fun arrangeItemsForColumns(source: List<ListItem>): List<ListItem> {
         val columnCount = computeColumnCount()
-        if (columnCount == 1) return source.toList()
+        if (columnCount == 1) return source
 
         val columns = if (prefs.hasGroupHeaders()) {
             splitItemsByGroupBlocks(source, columnCount)
@@ -1064,40 +1305,171 @@ class AppListManager(
         }
     }
 
-    private class GroupHeaderViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+    private inner class GroupHeaderViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val text: TextView = view.findViewById(R.id.header_text)
+        var boundHeader: ListItem.Header? = null
+        var isCollapsible: Boolean = false
+        var lastRtl: Boolean? = null
+        var lastFontSize: Int = -1
+        var lastRowSpacing: Int = -1
+        var lastTextColor: Int = 0
+        var lastTypeface: Typeface? = null
+        var lastCollapsible: Boolean? = null
+
+        init {
+            text.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+            ViewCompat.setAccessibilityHeading(itemView, true)
+
+            itemView.setOnClickListener {
+                val item = boundHeader ?: return@setOnClickListener
+                if (!isCollapsible) return@setOnClickListener
+
+                val position = bindingAdapterPosition
+                val offset = itemView.top - recyclerView.paddingTop
+
+                val currentlyExpanded = prefs.isGroupExpanded(item.id)
+                val shouldExpand = !currentlyExpanded
+
+                prefs.setGroupExpanded(item.id, shouldExpand)
+
+                if (shouldExpand && prefs.isAutoCollapseGroupsEnabled()) {
+                    val toCollapse = getAllGroupIds().filter {
+                        it != item.id && !prefs.isGroupKeepExpanded(it) && prefs.isGroupExpanded(it)
+                    }.toSet()
+                    if (toCollapse.isNotEmpty()) {
+                        prefs.setGroupsExpanded(toCollapse, false)
+                    }
+                }
+
+                refresh(reloadApps = false)
+                val newPosition =
+                    items.indexOfFirst { it is ListItem.Header && it.id == item.id }
+                if (newPosition != -1) {
+                    layoutManager.scrollToPositionWithOffset(newPosition, offset)
+                }
+                if (position != RecyclerView.NO_POSITION) {
+                    layoutManager.scrollToPositionWithOffset(position, offset)
+                }
+            }
+        }
     }
 
     private class EmptyViewHolder(view: View) : RecyclerView.ViewHolder(view)
 
-    private class AppViewHolder(view: View) : RecyclerView.ViewHolder(view) {
+    private inner class AppViewHolder(view: View) : RecyclerView.ViewHolder(view) {
         val label: TextView = view.findViewById(R.id.open_app_button)
         val emptySpace: View = view.findViewById(R.id.empty_space)
         val selectionCheck: ImageView = view.findViewById(R.id.selection_check)
         val icon: ImageView = view.findViewById(R.id.app_icon)
+        val apiRow: LinearLayout = view.findViewById(R.id.api)
+        val minApiText: TextView = view.findViewById(R.id.min_api)
+        val apiSeparator: TextView = view.findViewById(R.id.api_separator)
+        val targetApiText: TextView = view.findViewById(R.id.target_api)
+        val appSizeText: TextView = view.findViewById(R.id.app_size)
+        var boundApp: AppsProvider.AppEntry? = null
+        var lastRtl: Boolean? = null
+        var lastFontSize: Int = -1
+        var lastRowSpacing: Int = -1
+        var lastLabelColor: Int = 0
+        var lastTypeface: Typeface? = null
+        var lastInfoTypeface: Typeface? = null
+        var lastApiColor: Int = 0
+        var lastSizeColor: Int = 0
+        var lastIconAppKey: String? = null
+        var lastIconConfigVersion: Int = -1
+
+        init {
+            view.isFocusable = true
+
+            val launchOrToggle = View.OnClickListener {
+                val app = boundApp ?: return@OnClickListener
+                if (isMultiSelectMode) {
+                    toggleSelection(app)
+                } else if (!appsProvider.launch(app)) {
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.toast_unable_launch_app),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    refresh()
+                } else {
+                    onAppLaunched?.invoke()
+                }
+            }
+
+            val selectOnLongPress = View.OnLongClickListener {
+                val app = boundApp ?: return@OnLongClickListener true
+                if (isMultiSelectMode) {
+                    toggleSelection(app)
+                } else {
+                    enterMultiSelectMode(app)
+                }
+                true
+            }
+
+            itemView.setOnClickListener(launchOrToggle)
+            label.setOnClickListener(launchOrToggle)
+            emptySpace.setOnClickListener(launchOrToggle)
+
+            itemView.setOnLongClickListener(selectOnLongPress)
+            label.setOnLongClickListener(selectOnLongPress)
+            emptySpace.setOnLongClickListener {
+                val app = boundApp ?: return@setOnLongClickListener true
+                if (isMultiSelectMode) {
+                    toggleSelection(app)
+                } else {
+                    context.startActivity(Intent(context, SettingsActivity::class.java))
+                }
+                true
+            }
+
+            icon.setOnClickListener {
+                val app = boundApp ?: return@setOnClickListener
+                handleIconClick(app)
+            }
+            icon.setOnLongClickListener {
+                val app = boundApp ?: return@setOnLongClickListener true
+                if (isMultiSelectMode) {
+                    toggleSelection(app)
+                } else {
+                    enterMultiSelectMode(app)
+                }
+                true
+            }
+        }
     }
 
     private fun bindGroupHeader(holder: GroupHeaderViewHolder, item: ListItem.Header) {
+        holder.boundHeader = item
         val isRtl = prefs.isRtlRowEnabled()
-        holder.itemView.layoutDirection =
-            if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        holder.text.layoutDirection =
-            if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        holder.text.textAlignment = View.TEXT_ALIGNMENT_VIEW_START
+        if (holder.lastRtl != isRtl) {
+            val dir = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            holder.itemView.layoutDirection = dir
+            holder.text.layoutDirection = dir
+            holder.lastRtl = isRtl
+        }
 
         val fontSize = prefs.getGroupFontSize()
-        holder.text.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize.toFloat())
+        if (holder.lastFontSize != fontSize) {
+            holder.text.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize.toFloat())
+            holder.lastFontSize = fontSize
+        }
 
-        val rowSpacingPx = spToPx(context, prefs.getAppRowSpacing().toFloat())
-        holder.text.setPaddingRelative(
-            holder.text.paddingStart,
-            rowSpacingPx,
-            holder.text.paddingEnd,
-            rowSpacingPx
-        )
+        val rowSpacing = prefs.getAppRowSpacing()
+        if (holder.lastRowSpacing != rowSpacing) {
+            val rowSpacingPx = spToPx(context, rowSpacing.toFloat())
+            holder.text.setPaddingRelative(
+                holder.text.paddingStart,
+                rowSpacingPx,
+                holder.text.paddingEnd,
+                rowSpacingPx
+            )
+            holder.lastRowSpacing = rowSpacing
+        }
 
         val pinned = prefs.isGroupKeepExpanded(item.id)
         val collapsible = prefs.hasCollapsibleGroups() && !pinned
+        holder.isCollapsible = collapsible
         val isExpanded = pinned || (collapsible && prefs.isGroupExpanded(item.id))
         val indicatorSymbol = if (collapsible) {
             context.getString(
@@ -1112,78 +1484,66 @@ class AppListManager(
         }
 
         val titleText = item.title.uppercase()
-        holder.text.text = if (indicatorSymbol.isEmpty()) {
+        val displayTitle = if (indicatorSymbol.isEmpty()) {
             titleText
         } else if (isRtl) {
             "$titleText $indicatorSymbol"
         } else {
             "$indicatorSymbol $titleText"
         }
-        ThemeManager.applyTheme(context, holder.text)
-        ViewCompat.setAccessibilityHeading(holder.itemView, true)
-        holder.itemView.isFocusable = collapsible
+        if (holder.text.text.toString() != displayTitle) {
+            holder.text.text = displayTitle
+        }
 
-        holder.itemView.setOnClickListener(
-            if (collapsible) {
-                View.OnClickListener {
-                    val position = holder.bindingAdapterPosition
-                    val offset = holder.itemView.top - recyclerView.paddingTop
-
-                    val currentlyExpanded = prefs.isGroupExpanded(item.id)
-                    val shouldExpand = !currentlyExpanded
-
-                    // Toggle the clicked group
-                    prefs.setGroupExpanded(item.id, shouldExpand)
-
-                    // If we are expanding and auto‑collapse is on, collapse all other non‑pinned groups
-                    if (shouldExpand && prefs.isAutoCollapseGroupsEnabled()) {
-                        val toCollapse = getAllGroupIds().filter {
-                            it != item.id && !prefs.isGroupKeepExpanded(it) && prefs.isGroupExpanded(
-                                it
-                            )
-                        }.toSet()
-                        if (toCollapse.isNotEmpty()) {
-                            prefs.setGroupsExpanded(toCollapse, false)
-                        }
-                    }
-
-                    refresh(reloadApps = false)
-                    val newPosition =
-                        items.indexOfFirst { it is ListItem.Header && it.id == item.id }
-                    if (newPosition != -1) {
-                        layoutManager.scrollToPositionWithOffset(newPosition, offset)
-                    }
-                    if (position != RecyclerView.NO_POSITION) {
-                        layoutManager.scrollToPositionWithOffset(position, offset)
-                    }
-                }
-            } else {
-                null
-            }
-        )
+        val headerColor = getThemePalette().collapsible_header
+        if (holder.lastTextColor != headerColor) {
+            holder.text.setTextColor(headerColor)
+            holder.lastTextColor = headerColor
+        }
+        val typeface = getThemeTypeface()
+        if (holder.lastTypeface !== typeface) {
+            holder.text.typeface = typeface
+            holder.lastTypeface = typeface
+        }
+        if (holder.lastCollapsible != collapsible) {
+            holder.itemView.isFocusable = collapsible
+            holder.itemView.isClickable = collapsible
+            holder.lastCollapsible = collapsible
+        }
     }
 
     private fun bindApp(holder: AppViewHolder, app: AppsProvider.AppEntry) {
+        holder.boundApp = app
         val view = holder.itemView
         val showIcons = prefs.hasIconsVisible()
-        renderAppInfo(view, app)
-        view.isFocusable = true
+        val palette = getThemePalette()
+        val typeface = getThemeTypeface()
+        renderAppInfo(holder, app, palette, typeface)
 
         val isRtl = prefs.isRtlRowEnabled()
-        view.layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        if (holder.lastRtl != isRtl) {
+            view.layoutDirection = if (isRtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            holder.lastRtl = isRtl
+        }
 
         val fontSize = prefs.getAppFontSize()
         val rowSpacing = prefs.getAppRowSpacing()
 
-        holder.label.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize.toFloat())
+        if (holder.lastFontSize != fontSize) {
+            holder.label.setTextSize(TypedValue.COMPLEX_UNIT_SP, fontSize.toFloat())
+            holder.lastFontSize = fontSize
+        }
 
-        val rowSpacingPx = spToPx(context, rowSpacing.toFloat())
-        holder.label.setPaddingRelative(
-            holder.label.paddingStart,
-            rowSpacingPx,
-            holder.label.paddingEnd,
-            rowSpacingPx
-        )
+        if (holder.lastRowSpacing != rowSpacing) {
+            val rowSpacingPx = spToPx(context, rowSpacing.toFloat())
+            holder.label.setPaddingRelative(
+                holder.label.paddingStart,
+                rowSpacingPx,
+                holder.label.paddingEnd,
+                rowSpacingPx
+            )
+            holder.lastRowSpacing = rowSpacing
+        }
 
         // Dynamically scale icon size based on app font size and row spacing
         val iconSizeSp = fontSize.toFloat() * (1f + (rowSpacing - 12f) / 64f)
@@ -1196,7 +1556,9 @@ class AppListManager(
             iconParams.height = iconSizePx
             holder.icon.layoutParams = iconParams
         }
-        holder.icon.setPaddingRelative(0, 0, spacerPx, 0)
+        if (holder.icon.paddingEnd != spacerPx) {
+            holder.icon.setPaddingRelative(0, 0, spacerPx, 0)
+        }
 
         val checkSizePx = spToPx(context, iconSizeSp * 0.75f)
         val checkParams = holder.selectionCheck.layoutParams
@@ -1205,82 +1567,62 @@ class AppListManager(
             checkParams.height = checkSizePx
             holder.selectionCheck.layoutParams = checkParams
         }
-        holder.selectionCheck.setPaddingRelative(0, 0, spacerPx, 0)
+        if (holder.selectionCheck.paddingEnd != spacerPx) {
+            holder.selectionCheck.setPaddingRelative(0, 0, spacerPx, 0)
+        }
 
         val key = getSelectionKey(app)
         val isSelected = key in selectedApps
-        holder.selectionCheck.visibility = if (isMultiSelectMode) View.VISIBLE else View.GONE
-        holder.selectionCheck.alpha = if (isSelected) 1f else 0.3f
-        view.isSelected = isSelected
+        val checkVisibility = if (isMultiSelectMode) View.VISIBLE else View.GONE
+        if (holder.selectionCheck.visibility != checkVisibility) {
+            holder.selectionCheck.visibility = checkVisibility
+        }
+        val checkAlpha = if (isSelected) 1f else 0.3f
+        if (holder.selectionCheck.alpha != checkAlpha) {
+            holder.selectionCheck.alpha = checkAlpha
+        }
+        if (view.isSelected != isSelected) {
+            view.isSelected = isSelected
+        }
 
+        val statusShown = isStatusShown(app)
         if (showIcons) {
-            holder.icon.setImageDrawable(iconManager.getIcon(app))
-            holder.icon.alpha = if (isStatusShown(app)) DIMMED_ICON_ALPHA else 1f
-            holder.icon.visibility = View.VISIBLE
-            holder.icon.setOnClickListener { handleIconClick(app) }
-            holder.icon.setOnLongClickListener {
-                if (isMultiSelectMode) {
-                    toggleSelection(app)
-                } else {
-                    enterMultiSelectMode(app)
-                }
-                true
+            if (holder.lastIconAppKey != key || holder.lastIconConfigVersion != iconConfigVersion) {
+                holder.icon.setImageDrawable(iconManager.getIcon(app))
+                holder.lastIconAppKey = key
+                holder.lastIconConfigVersion = iconConfigVersion
             }
-        } else {
+            val iconAlpha = if (statusShown) DIMMED_ICON_ALPHA else 1f
+            if (holder.icon.alpha != iconAlpha) {
+                holder.icon.alpha = iconAlpha
+            }
+            if (holder.icon.visibility != View.VISIBLE) {
+                holder.icon.visibility = View.VISIBLE
+                holder.icon.isClickable = true
+                holder.icon.isLongClickable = true
+            }
+        } else if (holder.icon.visibility != View.GONE || holder.lastIconAppKey != null) {
             holder.icon.visibility = View.GONE
             holder.icon.setImageDrawable(null)
-            holder.icon.setOnClickListener(null)
-            holder.icon.setOnLongClickListener(null)
+            holder.icon.isClickable = false
+            holder.icon.isLongClickable = false
+            holder.lastIconAppKey = null
         }
 
-        holder.label.text = getDisplayName(app)
-        // Set before applyTheme below, which remaps these resource colors to the active palette.
-        holder.label.setTextColor(
-            ContextCompat.getColor(
-                context,
-                if (isStatusShown(app)) BohioR.color.disabled else BohioR.color.foreground
-            )
-        )
-
-        val launchOrToggle = View.OnClickListener {
-            if (isMultiSelectMode) {
-                toggleSelection(app)
-            } else if (!appsProvider.launch(app)) {
-                Toast.makeText(
-                    context,
-                    context.getString(R.string.toast_unable_launch_app),
-                    Toast.LENGTH_SHORT
-                ).show()
-                refresh()
-            } else {
-                onAppLaunched?.invoke()
-            }
+        val displayName = getDisplayName(app)
+        if (holder.label.text.toString() != displayName) {
+            holder.label.text = displayName
         }
 
-        view.setOnClickListener(launchOrToggle)
-        holder.label.setOnClickListener(launchOrToggle)
-        holder.emptySpace.setOnClickListener(launchOrToggle)
-
-        val selectOnLongPress = View.OnLongClickListener {
-            if (isMultiSelectMode) {
-                toggleSelection(app)
-            } else {
-                enterMultiSelectMode(app)
-            }
-            true
+        val labelColor = if (statusShown) palette.disabled else palette.foreground
+        if (holder.lastLabelColor != labelColor) {
+            holder.label.setTextColor(labelColor)
+            holder.lastLabelColor = labelColor
         }
-        view.setOnLongClickListener(selectOnLongPress)
-        holder.label.setOnLongClickListener(selectOnLongPress)
-        holder.emptySpace.setOnLongClickListener {
-            if (isMultiSelectMode) {
-                toggleSelection(app)
-            } else {
-                context.startActivity(Intent(context, SettingsActivity::class.java))
-            }
-            true
+        if (holder.lastTypeface !== typeface) {
+            holder.label.typeface = typeface
+            holder.lastTypeface = typeface
         }
-
-        ThemeManager.applyTheme(context, holder.label)
     }
 
     private sealed class ListItem {

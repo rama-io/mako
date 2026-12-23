@@ -85,10 +85,8 @@ class SettingsActivity : CsActivity() {
             PrefsManager.FileKeys.SECURITY_KEYPAD_VISIBLE,
             false
         )
-        val hasPin = prefs.getPin().isNotEmpty()
 
-        // TODO: if someone get locked out of settings this is where you can disabled it
-        if (lockEnabled && hasPin) {
+        if (lockEnabled && prefs.getPin().isNotEmpty()) {
             isLockScreenShowing = true
             startActivityForResult(
                 Intent(this, LockActivity::class.java),

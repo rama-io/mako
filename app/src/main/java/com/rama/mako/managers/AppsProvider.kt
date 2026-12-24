@@ -97,7 +97,9 @@ class AppsProvider(private val context: Context) {
     private val userManager = context.getSystemService(Context.USER_SERVICE) as UserManager
 
     fun getAll(includeDynamicShortcuts: Boolean = true): List<AppEntry> {
-        val realApps = userManager.userProfiles.flatMap { userHandle ->
+        val realApps = ArrayList<AppEntry>()
+
+        userManager.userProfiles.forEach { userHandle ->
             val profileInitial = getProfileInitial(userHandle)
 
             val activities = try {
@@ -108,32 +110,106 @@ class AppsProvider(private val context: Context) {
                 emptyList()
             }
 
-            val appEntries = activities.map { info ->
-                ActivityEntry(
-                    packageName = info.applicationInfo.packageName,
-                    label = localizedActivityLabel(info),
-                    userHandle = userHandle,
-                    activityInfo = info,
-                    profileInitial = profileInitial
+            val appLabelsByPackage = if (includeDynamicShortcuts) {
+                HashMap<String, String>(activities.size)
+            } else null
+
+            activities.forEach { info ->
+                val pkg = info.applicationInfo.packageName
+                val label = localizedActivityLabel(info)
+                if (appLabelsByPackage != null && !appLabelsByPackage.containsKey(pkg)) {
+                    appLabelsByPackage[pkg] = label
+                }
+                realApps.add(
+                    ActivityEntry(
+                        packageName = pkg,
+                        label = label,
+                        userHandle = userHandle,
+                        activityInfo = info,
+                        profileInitial = profileInitial
+                    )
                 )
             }
 
             val pinnedShortcutEntries = getPinnedShortcutEntries(userHandle, profileInitial)
+            realApps.addAll(pinnedShortcutEntries)
 
-            val dynamicShortcutEntries = if (includeDynamicShortcuts) {
-                val appLabelsByPackage = activities
-                    .groupBy { it.applicationInfo.packageName }
-                    .mapValues { (_, infos) -> localizedActivityLabel(infos.first()) }
-                val pinnedKeys = pinnedShortcutEntries.mapTo(HashSet()) { it.packageName to it.shortcutId }
-                getDynamicShortcutEntries(userHandle, profileInitial, appLabelsByPackage, pinnedKeys)
-            } else {
-                emptyList()
+            if (includeDynamicShortcuts && appLabelsByPackage != null) {
+                val pinnedKeys = HashSet<String>(pinnedShortcutEntries.size)
+                pinnedShortcutEntries.forEach { pinnedKeys.add("${it.packageName}\u0000${it.shortcutId}") }
+                realApps.addAll(
+                    getDynamicShortcutEntries(
+                        userHandle,
+                        profileInitial,
+                        appLabelsByPackage,
+                        pinnedKeys
+                    )
+                )
             }
-
-            appEntries + pinnedShortcutEntries + dynamicShortcutEntries
         }
 
-        return realApps + getDisabledEntries(realApps)
+        realApps.addAll(getDisabledEntries(realApps))
+        return realApps
+    }
+
+    fun refreshRunningStatesIfNeeded(currentApps: List<AppEntry>): Pair<Boolean, List<AppEntry>?> {
+        val latestByKey = HashMap<String, LauncherActivityInfo>(currentApps.size)
+        var profileActivityCount = 0
+
+        userManager.userProfiles.forEach { userHandle ->
+            val activities = try {
+                launcherApps.getActivityList(null, userHandle)
+            } catch (_: SecurityException) {
+                emptyList()
+            } catch (_: IllegalStateException) {
+                emptyList()
+            }
+            profileActivityCount += activities.size
+            val userHash = userHandle.hashCode()
+            activities.forEach { info ->
+                val component = info.componentName
+                latestByKey["${component.packageName}:${component.className}:$userHash"] = info
+            }
+        }
+
+        var currentActivityCount = 0
+        var statusChanged = false
+        currentApps.forEach { entry ->
+            if (entry is ActivityEntry) {
+                currentActivityCount++
+                val component = entry.activityInfo.componentName
+                val key = "${entry.packageName}:${component.className}:${entry.userHandle.hashCode()}"
+                val latest = latestByKey[key] ?: return Pair(true, null)
+                if (isStopped(latest.applicationInfo) != isStopped(entry.activityInfo.applicationInfo)) {
+                    statusChanged = true
+                }
+            }
+        }
+
+        if (currentActivityCount != profileActivityCount) {
+            return Pair(true, null)
+        }
+        if (!statusChanged) {
+            return Pair(false, null)
+        }
+
+        val updated = currentApps.map { entry ->
+            if (entry is ActivityEntry) {
+                val component = entry.activityInfo.componentName
+                val key = "${entry.packageName}:${component.className}:${entry.userHandle.hashCode()}"
+                val latest = latestByKey[key]!!
+                ActivityEntry(
+                    packageName = entry.packageName,
+                    label = entry.label,
+                    userHandle = entry.userHandle,
+                    activityInfo = latest,
+                    profileInitial = entry.profileInitial
+                )
+            } else {
+                entry
+            }
+        }
+        return Pair(false, updated)
     }
 
     private fun getDisabledEntries(realApps: List<AppEntry>): List<AppEntry> {
@@ -148,10 +224,12 @@ class AppsProvider(private val context: Context) {
             return emptyList()
         }
 
-        val enabledPackages = realApps
-            .filterIsInstance<ActivityEntry>()
-            .filter { it.userHandle == me }
-            .mapTo(HashSet()) { it.packageName }
+        val enabledPackages = HashSet<String>()
+        realApps.forEach { entry ->
+            if (entry is ActivityEntry && entry.userHandle == me) {
+                enabledPackages.add(entry.packageName)
+            }
+        }
         val seen = HashSet<String>()
         val profileInitial = getProfileInitial(me)
 
@@ -238,6 +316,10 @@ class AppsProvider(private val context: Context) {
                 }
             }
         }
+    }
+
+    fun clearSizeCache() {
+        appSizeCache.clear()
     }
 
     fun unpinShortcut(shortcut: ShortcutEntry): Boolean {
@@ -329,7 +411,7 @@ class AppsProvider(private val context: Context) {
         userHandle: UserHandle,
         profileInitial: String?,
         appLabelsByPackage: Map<String, String>,
-        pinnedShortcutKeys: Set<Pair<String, String>>
+        pinnedShortcutKeys: Set<String>
     ): List<ShortcutEntry> {
         if (!hasShortcutHostPermission()) return emptyList()
 
@@ -340,19 +422,25 @@ class AppsProvider(private val context: Context) {
             )
         }
         return runCatching {
-            launcherApps.getShortcuts(query, userHandle).orEmpty()
-                .filter { (it.`package` to it.id) !in pinnedShortcutKeys }
-                .map { shortcut ->
-                    val shortcutId = shortcut.id
-                    val shortcutLabel = resolveShortcutLabel(shortcut)
-                    val appLabel = appLabelsByPackage[shortcut.`package`]
-                    val combinedLabel = if (appLabel != null) {
-                        "$appLabel: $shortcutLabel"
-                    } else {
-                        shortcutLabel
-                    }
+            val shortcuts = launcherApps.getShortcuts(query, userHandle).orEmpty()
+            if (shortcuts.isEmpty()) return emptyList()
+
+            val result = ArrayList<ShortcutEntry>(shortcuts.size)
+            shortcuts.forEach { shortcut ->
+                val pkg = shortcut.`package`
+                val shortcutId = shortcut.id
+                if ("$pkg\u0000$shortcutId" in pinnedShortcutKeys) return@forEach
+
+                val shortcutLabel = resolveShortcutLabel(shortcut)
+                val appLabel = appLabelsByPackage[pkg]
+                val combinedLabel = if (appLabel != null) {
+                    "$appLabel: $shortcutLabel"
+                } else {
+                    shortcutLabel
+                }
+                result.add(
                     ShortcutEntry(
-                        packageName = shortcut.`package`,
+                        packageName = pkg,
                         label = combinedLabel,
                         userHandle = userHandle,
                         profileInitial = profileInitial,
@@ -360,7 +448,9 @@ class AppsProvider(private val context: Context) {
                         shortcutInfo = shortcut,
                         isPinned = false
                     )
-                }
+                )
+            }
+            result
         }.getOrDefault(emptyList())
     }
 

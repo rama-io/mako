@@ -97,6 +97,13 @@ class SettingsActivity : CsActivity() {
         }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        if (::iconManager.isInitialized) {
+            iconManager.clearCache()
+        }
+    }
+
     fun applySettingsBackground(force: Boolean = false) {
         applyWindowBackground()
         homeBackgroundManager.applyToSettings(settingsRootView, PrefsManager.BackgroundMode.DEFAULT)

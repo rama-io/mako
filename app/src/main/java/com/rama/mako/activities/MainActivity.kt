@@ -161,7 +161,6 @@ class MainActivity : CsActivity() {
             context = this,
             callback = { status -> batteryText.text = status },
         )
-        batteryManager.register()
 
         appsProvider = AppsProvider(this)
         appListManager = AppListManager(
@@ -342,6 +341,11 @@ class MainActivity : CsActivity() {
         super.onResume()
         registerWallpaperReceiverIfNeeded()
         registerPrivacySpaceReceiverIfNeeded()
+        if (prefs.isBatteryVisible()) {
+            batteryManager.register()
+        } else {
+            batteryManager.unregister()
+        }
 
         val currentLanguage = prefs.getAppLanguage()
         if (lastAppliedLanguage != null && lastAppliedLanguage != currentLanguage) {
@@ -366,6 +370,7 @@ class MainActivity : CsActivity() {
 
     override fun onPause() {
         super.onPause()
+        batteryManager.unregister()
         unregisterWallpaperReceiverIfNeeded()
         unregisterPrivacySpaceReceiverIfNeeded()
         clearPendingResumeRefresh()
@@ -494,7 +499,6 @@ class MainActivity : CsActivity() {
                 appListManager.refresh(reloadApps = false)
                 appListManager.refreshAppsAsync()
             }
-            batteryManager.forceUpdate()
         }
 
         rootView.post(resumeRefreshRunnable)

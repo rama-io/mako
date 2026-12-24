@@ -15,19 +15,26 @@ class BatteryManager(
     private val callback: (String) -> Unit
 ) {
     private val prefs = PrefsManager.getInstance(context)
-    private var lastIntent: Intent? = null
+    private val systemBatteryManager by lazy {
+        context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+    }
+    private var lastDisplayString: String? = null
+    private var isRegistered = false
 
-    private val FAHRENHEIT_COUNTRIES = setOf("US", "BS", "BZ", "KY", "PW")
+    companion object {
+        private val FAHRENHEIT_COUNTRIES = setOf("US", "BS", "BZ", "KY", "PW")
+    }
 
     private val batteryReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent == null) return
-            lastIntent = intent
             updateDisplay(intent)
         }
     }
 
     private fun updateDisplay(intent: Intent) {
+        if (!prefs.isBatteryVisible()) return
+
         // --- Existing code from onReceive ---
         val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
         val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
@@ -81,9 +88,8 @@ class BatteryManager(
                 }
             } else null
 
-            val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
             val currentMa =
-                bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) / 1000f
+                systemBatteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) / 1000f
             val voltageMv = intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
             val voltageV = voltageMv / 1000f
             val powerW = abs(voltageV * (currentMa / 1000f))
@@ -107,22 +113,31 @@ class BatteryManager(
             }
         } else null
 
-        val displayString = listOfNotNull(
-            "$levelPct%",
-            tempDisplay,
-            chargeStatus
-        ).joinToString(" :: ")
+        val sb = StringBuilder(32)
+        sb.append(levelPct).append('%')
+        if (tempDisplay != null) sb.append(" :: ").append(tempDisplay)
+        if (chargeStatus != null) sb.append(" :: ").append(chargeStatus)
 
-        callback(displayString)
+        val displayString = sb.toString()
+        if (displayString != lastDisplayString) {
+            lastDisplayString = displayString
+            callback(displayString)
+        }
     }
 
-    fun forceUpdate() {
-        lastIntent?.let { updateDisplay(it) }
+    fun register() {
+        if (isRegistered) return
+        val sticky = context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        isRegistered = true
+        if (sticky != null) {
+            updateDisplay(sticky)
+        }
     }
 
-    fun register() =
-        context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-
-    fun unregister() =
-        context.unregisterReceiver(batteryReceiver)
+    fun unregister() {
+        if (!isRegistered) return
+        runCatching { context.unregisterReceiver(batteryReceiver) }
+        isRegistered = false
+        lastDisplayString = null
+    }
 }

@@ -153,7 +153,6 @@ class MainActivity : CsActivity() {
         batteryText = homeHeader.findViewById(R.id.battery)
 
         clockManager = ClockManager(timeText, dateText, this)
-        clockManager.start()
         timeText.setOnClickListener { openSystemClock() }
         dateText.setOnClickListener { openDateApp() }
 
@@ -342,6 +341,7 @@ class MainActivity : CsActivity() {
         super.onResume()
         registerWallpaperReceiverIfNeeded()
         registerPrivacySpaceReceiverIfNeeded()
+        clockManager.start()
 
         val currentLanguage = prefs.getAppLanguage()
         if (lastAppliedLanguage != null && lastAppliedLanguage != currentLanguage) {
@@ -366,6 +366,7 @@ class MainActivity : CsActivity() {
 
     override fun onPause() {
         super.onPause()
+        clockManager.stop()
         unregisterWallpaperReceiverIfNeeded()
         unregisterPrivacySpaceReceiverIfNeeded()
         clearPendingResumeRefresh()

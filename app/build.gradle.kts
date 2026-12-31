@@ -14,7 +14,7 @@ android {
         applicationId = "com.rama.mako"
         minSdk = 21
         targetSdk = 37
-        versionCode = 60
+        versionCode = 61
         versionName = "$currentYear.$versionCode"
     }
 
